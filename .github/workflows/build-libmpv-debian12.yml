@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       mpv_tags:
-        description: 'mpv tags to build (space-separated, default: v0.41.0)'
+        description: 'mpv tags to build (space-separated)'
         required: false
-        default: 'v0.41.0'
+        default: 'v0.42.0'
       ffmpeg8_version:
-        description: 'FFmpeg 8.x version'
+        description: 'FFmpeg 8.x version (empty: 8.1.4 for v0.42.0, 8.1 for v0.41.0)'
         required: false
-        default: '8.1'
+        default: ''
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -21,6 +21,13 @@ jobs:
     container:
       image: debian:12
       options: --privileged
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      SCRIPT: build-libmpv-linux-next.sh
 
     steps:
       - name: Install base dependencies
@@ -35,10 +42,11 @@ jobs:
             libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
             liblcms2-dev libluajit-5.1-dev \
             libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
-            libdav1d-dev \
+            libdav1d-dev libgnutls28-dev \
             libva-dev libvdpau-dev \
             libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdrm-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
+            libffi-dev libexpat1-dev \
             libx11-dev libxext-dev libxrandr-dev libxpresent-dev libxss-dev \
             libpipewire-0.3-dev libpulse-dev libasound2-dev \
             hwdata patchelf
@@ -52,81 +60,83 @@ jobs:
           pip3 install --break-system-packages meson ninja
           echo "/root/.local/bin" >> $GITHUB_PATH
 
-      - name: Download build script from wiki
+      - name: Get build script and patches from the wiki
         run: |
-          curl -fsSL \
-            "https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/build-libmpv-linux-next.sh" \
-            -o build-libmpv-linux-next.sh
-          chmod +x build-libmpv-linux-next.sh
+          git clone -q --depth 1 --filter=blob:none --no-checkout \
+            https://github.com/emveepee/libmpv-mingw64-builder.wiki.git wiki
+          git -C wiki sparse-checkout set --no-cone '/build-libmpv-linux-next.sh' '/patches/'
+          git -C wiki checkout -q
+          ls wiki/build-libmpv-linux-next.sh
+          find wiki/patches -name '*.patch' | sort
 
       - name: Cache build sources
         uses: actions/cache@v4.2.3
         with:
           path: |
             work/src
-            work/deps-zvbi
-            work/deps-placebo
-            work/deps-displayinfo
-            work/deps-wayland-protocols
-            work/deps-ffmpeg8
-          key: libmpv-debian12-${{ inputs.mpv_tags }}-${{ inputs.ffmpeg8_version }}-dav1d-rpath2-${{ hashFiles('build-libmpv-linux-next.sh') }}
-          restore-keys: |
-            libmpv-debian12-${{ inputs.mpv_tags }}-${{ inputs.ffmpeg8_version }}-dav1d-rpath2-
-            libmpv-debian12-${{ inputs.mpv_tags }}-${{ inputs.ffmpeg8_version }}-dav1d-rpath2
-            libmpv-debian12-${{ inputs.mpv_tags }}-dav1d-rpath2-
-            libmpv-debian12-dav1d-rpath2-
+            work/deps-*
+          key: libmpv-debian12-mpv-${{ inputs.mpv_tags }}-ffmpeg-${{ inputs.ffmpeg8_version || 'default' }}-${{ hashFiles('wiki/build-libmpv-linux-next.sh', 'wiki/patches/**') }}
 
       - name: Build libmpv
         run: |
           export PATH="/root/.local/bin:$PATH"
           export JOBS=$(nproc)
           export INSTALL_PREFIX="$HOME/.local"
-          ./build-libmpv-linux-next.sh ${{ inputs.mpv_tags }}
+          export CUSTOM_PATCH_DIR="$PWD/wiki/patches"
+          bash "wiki/$SCRIPT" $MPV_TAGS
         env:
+          MPV_TAGS: ${{ inputs.mpv_tags }}
           FFMPEG8_VERSION: ${{ inputs.ffmpeg8_version }}
           ZVBI_VERSION: "0.2.44"
-          LIBPLACEBO_VERSION: "7.351.0"
+
+      - name: Show patch rejects on failure
+        if: failure()
+        run: |
+          find work/src -name '*.rej' -print -exec cat {} \;
 
       - name: Verify X11 + Wayland linkage
         if: always()
         run: |
-          for so in $(find work/build -name "libmpv.so.*" 2>/dev/null); do
+          for so in $(find work/build -maxdepth 2 -type f -name "libmpv.so.*" 2>/dev/null); do
             echo "==> $so"
             ldd "$so" | grep -E "libX11|libwayland|libEGL|libGL\.so|libdrm|libva" || true
             echo ""
+          done
+          for so in $(find work/deps-ffmpeg-*/lib -maxdepth 1 -name "libavformat.so.*" -not -type l 2>/dev/null); do
+            echo "==> $so (TLS)"
+            ldd "$so" | grep -E "libgnutls|libssl" || echo "WARNING: no TLS library linked - https:// will not work"
           done
 
       - name: Show dependency list
         if: always()
         run: |
-          for tag in ${{ inputs.mpv_tags }}; do
-            so=$(find work/build/mpv-$tag -name "libmpv.so*" 2>/dev/null | head -1)
+          for tag in $MPV_TAGS; do
+            so=$(find work/build/mpv-$tag -maxdepth 1 -type f -name "libmpv.so*" 2>/dev/null | head -1)
             if [[ -n "$so" ]]; then
               echo "==> libmpv $tag dependencies:"
               ldd "$so" || true
             fi
           done
+        env:
+          MPV_TAGS: ${{ inputs.mpv_tags }}
 
       - name: Upload SDK artifacts
-        if: always()
         uses: actions/upload-artifact@v4.6.2
         with:
           name: libmpv-sdk-debian12-x86_64
           path: out/libmpv-sdk-*-linux-x86_64-debian12.tar.gz
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Upload Runtime artifacts
-        if: always()
         uses: actions/upload-artifact@v4.6.2
         with:
           name: libmpv-runtime-debian12-x86_64
           path: out/libmpv-runtime-*-linux-x86_64-debian12.tar.gz
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Upload SHA256s
-        if: always()
         uses: actions/upload-artifact@v4.6.2
         with:
           name: libmpv-sha256-debian12-x86_64
           path: out/*-debian12.sha256
-          if-no-files-found: warn
+          if-no-files-found: error

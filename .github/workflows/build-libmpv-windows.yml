@@ -1,0 +1,131 @@
+name: Build libmpv Windows (UCRT64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mpv_tags:
+        description: 'mpv tags to build (space-separated)'
+        required: false
+        default: 'v0.42.0'
+      ffmpeg8_version:
+        description: 'FFmpeg 8.x version for v0.42.0 and later (empty: 8.1.4)'
+        required: false
+        default: ''
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    env:
+      SCRIPT: build-libmpv-mingw64.sh
+      MPV_TAGS: ${{ inputs.mpv_tags }}
+
+    steps:
+      - name: Disable autocrlf
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - name: Set up MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git patch make diffutils 7zip
+            autoconf automake libtool gettext-devel
+          pacboy: >-
+            cc:p meson:p ninja:p pkgconf:p nasm:p python:p
+            libass:p freetype:p harfbuzz:p lcms2:p luajit:p
+            libjpeg-turbo:p libbluray:p libdovi:p
+            shaderc:p spirv-cross:p llvm-tools:p tools:p
+
+      - name: Get build script and patches from the wiki
+        run: |
+          git clone -q --depth 1 --filter=blob:none --no-checkout \
+            https://github.com/emveepee/libmpv-mingw64-builder.wiki.git wiki
+          git -C wiki sparse-checkout set --no-cone '/build-libmpv-mingw64.sh' '/patches/'
+          git -C wiki checkout -q
+          ls wiki/build-libmpv-mingw64.sh
+          find wiki/patches -name '*.patch' | sort
+
+      - name: Cache built dependencies
+        uses: actions/cache@v4.2.3
+        with:
+          path: work/deps-ucrt64
+          key: libmpv-ucrt64-mpv-${{ inputs.mpv_tags }}-ffmpeg-${{ inputs.ffmpeg8_version || 'default' }}-${{ hashFiles('wiki/build-libmpv-mingw64.sh', 'wiki/patches/**') }}
+
+      - name: Build libmpv
+        run: |
+          export CUSTOM_PATCH_DIR="$PWD/wiki/patches"
+          bash "wiki/$SCRIPT" $MPV_TAGS
+        env:
+          FFMPEG8_VERSION: ${{ inputs.ffmpeg8_version }}
+
+      - name: Show patch rejects and build logs on failure
+        if: failure()
+        run: |
+          find work/src -name '*.rej' -print -exec cat {} \; 2>/dev/null || true
+          for f in work/src/ffmpeg/ffbuild/config.log work/src/zvbi/config.log work/build/*/meson-logs/meson-log.txt; do
+            [[ -f "$f" ]] || continue
+            echo "::group::$f (last 80 lines)"
+            tail -n 80 "$f"
+            echo "::endgroup::"
+          done
+
+      - name: Check packages
+        run: |
+          for tag in $MPV_TAGS; do
+            echo "== $tag"
+            for f in "libmpv-sdk-$tag.tar.gz" "libmpv-runtime-$tag.tar.gz" "libmpv-dll-$tag.7z" "libmpv-dll-$tag.sha256"; do
+              [[ -s "out/$f" ]] || { echo "::error::missing out/$f"; exit 1; }
+            done
+            files="$(tar tzf "out/libmpv-sdk-$tag.tar.gz")"
+            for f in lib/libmpv.dll.a lib/libmpv.lib lib/libmpv.def lib/libmpv-2.dll include/mpv/client.h include/mpv/render_gl.h; do
+              grep -qx "./$f" <<<"$files" || { echo "::error::SDK for $tag lacks $f"; exit 1; }
+            done
+            tar tzvf "out/libmpv-runtime-$tag.tar.gz"
+          done
+
+      - name: Load libmpv-2.dll
+        run: |
+          for tag in $MPV_TAGS; do
+            cat > load.c <<'C'
+          #include <windows.h>
+          #include <stdio.h>
+          int main(void)
+          {
+              HMODULE lib = LoadLibraryA("libmpv-2.dll");
+              if (!lib) { printf("LoadLibrary failed: %lu\n", GetLastError()); return 1; }
+              void *(*create)(void) = (void *(*)(void))(void *)GetProcAddress(lib, "mpv_create");
+              int (*init)(void *) = (int (*)(void *))(void *)GetProcAddress(lib, "mpv_initialize");
+              char *(*get)(void *, const char *) = (char *(*)(void *, const char *))(void *)GetProcAddress(lib, "mpv_get_property_string");
+              void *mpv = create ? create() : NULL;
+              if (!mpv || init(mpv) < 0) { printf("mpv_create/mpv_initialize failed\n"); return 1; }
+              printf("%s, FFmpeg %s\n", get(mpv, "mpv-version"), get(mpv, "ffmpeg-version"));
+              return 0;
+          }
+          C
+            cc -static -o "out/runtime-$tag/load.exe" load.c
+            ( cd "out/runtime-$tag" && PATH="/c/Windows/System32:/c/Windows" ./load.exe )
+            rm "out/runtime-$tag/load.exe"
+          done
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: libmpv-windows-ucrt64
+          path: |
+            out/libmpv-sdk-*.tar.gz
+            out/libmpv-runtime-*.tar.gz
+            out/libmpv-dll-*.7z
+            out/libmpv-dll-*.sha256
+          if-no-files-found: error

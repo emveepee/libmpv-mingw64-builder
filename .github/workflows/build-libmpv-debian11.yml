@@ -13,6 +13,10 @@ jobs:
       image: debian:11
       options: --privileged
 
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - name: Install base dependencies
         run: |
@@ -26,7 +30,7 @@ jobs:
             libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
             libbluray-dev liblcms2-dev libluajit-5.1-dev \
             libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
-            libva-dev libvdpau-dev \
+            libva-dev libvdpau-dev libgnutls28-dev \
             libgl1-mesa-dev \
             patchelf
 
@@ -51,17 +55,8 @@ jobs:
         with:
           path: |
             work/src
-            work/deps-zvbi
-            work/deps-placebo
-            work/deps-ffmpeg6
-            work/deps-ffmpeg7
-            work/deps-placebo
-          key: libmpv-debian11-all-rpath-${{ hashFiles('build-libmpv-linux.sh') }}
-          restore-keys: |
-            libmpv-debian11-all-rpath-
-            libmpv-debian11-all-rpath
-            libmpv-debian11-rpath-
-            libmpv-debian11-rpath
+            work/deps-*
+          key: libmpv-debian11-ffmpeg-6.1.1-7.1.1-libplacebo-7.351.0-${{ hashFiles('build-libmpv-linux.sh') }}
 
       - name: Build libmpv v0.37.0 through v0.41.0
         run: |
@@ -79,7 +74,7 @@ jobs:
         if: always()
         run: |
           for tag in v0.41.0 v0.40.0 v0.39.0 v0.38.0 v0.37.0; do
-            so=$(find work/build/mpv-$tag -name "libmpv.so*" 2>/dev/null | head -1)
+            so=$(find work/build/mpv-$tag -maxdepth 1 -type f -name "libmpv.so*" 2>/dev/null | head -1)
             if [[ -n "$so" ]]; then
               echo "==> libmpv $tag dependencies:"
               ldd "$so" || true
