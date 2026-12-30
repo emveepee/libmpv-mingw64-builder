@@ -1,0 +1,113 @@
+name: Test FFmpeg with AC-4
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_version:
+        description: 'FFmpeg version (needs a folder in the wiki patches/ffmpeg)'
+        required: false
+        default: '8.1.4'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  FFMPEG_VERSION: ${{ inputs.ffmpeg_version }}
+
+jobs:
+  decode-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch FFmpeg, patches and samples
+        run: |
+          git clone -q --depth 1 -b "n$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg.git ffmpeg
+          git clone -q --depth 1 --filter=blob:none --no-checkout \
+            https://github.com/emveepee/libmpv-mingw64-builder.wiki.git wiki
+          git -C wiki sparse-checkout set --no-cone '/patches/'
+          git -C wiki checkout -q
+          for p in $(ls wiki/patches/ffmpeg/"$FFMPEG_VERSION"/*.patch | LC_ALL=C sort); do
+            echo "patch: $(basename "$p")"
+            ( cd ffmpeg && patch -p1 -N ) < "$p"
+          done
+          mkdir samples
+          base=https://raw.githubusercontent.com/androidx/media/c2ad13e8f34b72c4b4bf63bfa0af811e0f129e14/libraries/test_data/src/test/assets/media
+          for f in ts/sample.ac4 ts/sample_ac4.ts mp4/sample_ac4.mp4 mp4/sample_ac4_level4.mp4; do
+            curl -fsSL "$base/$f" -o "samples/$(basename "$f")"
+          done
+
+      - name: Check AC-4 stays out of LGPL builds
+        run: |
+          mkdir lgpl && cd lgpl
+          ../ffmpeg/configure --disable-everything --disable-autodetect --disable-x86asm --enable-decoder=ac4 --enable-parser=ac4
+          grep -q '^!CONFIG_AC4_DECODER=yes' ffbuild/config.mak
+
+      - name: Build with sanitizers
+        run: |
+          mkdir build && cd build
+          ../ffmpeg/configure --toolchain=gcc-asan \
+            --extra-cflags=-fsanitize=undefined --extra-ldflags=-fsanitize=undefined \
+            --enable-gpl --enable-version3 --disable-everything --disable-autodetect \
+            --disable-programs --disable-doc --disable-x86asm \
+            --enable-decoder=ac4 --enable-parser=ac4 --enable-demuxer=ac4,mpegts,mov --enable-protocol=file
+          make -j"$(nproc)"
+          gcc -O1 -g -fsanitize=address,undefined -I. -I../ffmpeg ../tests/ac4/ac4test.c -o ac4test \
+            libavformat/libavformat.a libavcodec/libavcodec.a \
+            libswresample/libswresample.a libavutil/libavutil.a -lm -lpthread
+
+      - name: Clean and damaged decode tests
+        run: tests/ac4/run-tests.sh build/ac4test samples
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Disable autocrlf
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: git patch make diffutils
+          pacboy: cc:p nasm:p pkgconf:p
+
+      - name: Fetch and patch FFmpeg
+        run: |
+          git clone -q --depth 1 -b "n$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg.git ffmpeg
+          git clone -q --depth 1 --filter=blob:none --no-checkout \
+            https://github.com/emveepee/libmpv-mingw64-builder.wiki.git wiki
+          git -C wiki sparse-checkout set --no-cone '/patches/'
+          git -C wiki checkout -q
+          for p in $(ls wiki/patches/ffmpeg/"$FFMPEG_VERSION"/*.patch | LC_ALL=C sort); do
+            echo "patch: $(basename "$p")"
+            ( cd ffmpeg && patch -p1 -N ) < "$p"
+          done
+
+      - name: Build ffmpeg.exe and ffprobe.exe
+        run: |
+          cd ffmpeg
+          ./configure --arch=x86_64 --target-os=mingw64 --enable-gpl --enable-version3 \
+            --disable-autodetect --enable-schannel --enable-d3d11va --enable-dxva2 \
+            --disable-doc --disable-debug --disable-ffplay \
+            --disable-decoder=magicyuv --disable-filter=gfxcapture \
+            --cpu=generic --enable-runtime-cpudetect --extra-ldflags=-static
+          make -j"$(nproc)"
+
+      - name: Decode a sample
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/androidx/media/c2ad13e8f34b72c4b4bf63bfa0af811e0f129e14/libraries/test_data/src/test/assets/media/ts/sample.ac4" -o sample.ac4
+          ffmpeg/ffmpeg.exe -hide_banner -xerror -i sample.ac4 -af volumedetect -f null - 2>&1 | tee log.txt
+          grep -q 'Audio: ac4' log.txt
+          grep 'max_volume' log.txt | grep -qv -- '-91.0 dB'
+          mkdir dist && cp ffmpeg/ffmpeg.exe ffmpeg/ffprobe.exe ffmpeg/COPYING.GPLv3 dist/
+
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: ffmpeg-${{ inputs.ffmpeg_version }}-ac4-gplv3-win64
+          path: dist
+          if-no-files-found: error

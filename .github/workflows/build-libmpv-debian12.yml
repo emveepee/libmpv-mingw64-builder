@@ -11,6 +11,10 @@ on:
         description: 'FFmpeg 8.x version (empty: 8.1.4 for v0.42.0, 8.1 for v0.41.0)'
         required: false
         default: ''
+      enable_ac4:
+        description: 'AC-4 decoder (makes the FFmpeg libraries GPLv3)'
+        type: boolean
+        default: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -75,7 +79,7 @@ jobs:
           path: |
             work/src
             work/deps-*
-          key: libmpv-debian12-mpv-${{ inputs.mpv_tags }}-ffmpeg-${{ inputs.ffmpeg8_version || 'default' }}-${{ hashFiles('wiki/build-libmpv-linux-next.sh', 'wiki/patches/**') }}
+          key: libmpv-debian12-mpv-${{ inputs.mpv_tags }}-ffmpeg-${{ inputs.ffmpeg8_version || 'default' }}-ac4-${{ inputs.enable_ac4 }}-${{ hashFiles('wiki/build-libmpv-linux-next.sh', 'wiki/patches/**') }}
 
       - name: Build libmpv
         run: |
@@ -87,6 +91,7 @@ jobs:
         env:
           MPV_TAGS: ${{ inputs.mpv_tags }}
           FFMPEG8_VERSION: ${{ inputs.ffmpeg8_version }}
+          ENABLE_AC4: ${{ inputs.enable_ac4 && '1' || '0' }}
           ZVBI_VERSION: "0.2.44"
 
       - name: Show patch rejects on failure
@@ -123,20 +128,20 @@ jobs:
       - name: Upload SDK artifacts
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: libmpv-sdk-debian12-x86_64
+          name: libmpv-sdk-debian12-x86_64${{ inputs.enable_ac4 && '-ac4-gplv3' || '' }}
           path: out/libmpv-sdk-*-linux-x86_64-debian12.tar.gz
           if-no-files-found: error
 
       - name: Upload Runtime artifacts
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: libmpv-runtime-debian12-x86_64
+          name: libmpv-runtime-debian12-x86_64${{ inputs.enable_ac4 && '-ac4-gplv3' || '' }}
           path: out/libmpv-runtime-*-linux-x86_64-debian12.tar.gz
           if-no-files-found: error
 
       - name: Upload SHA256s
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: libmpv-sha256-debian12-x86_64
+          name: libmpv-sha256-debian12-x86_64${{ inputs.enable_ac4 && '-ac4-gplv3' || '' }}
           path: out/*-debian12.sha256
           if-no-files-found: error

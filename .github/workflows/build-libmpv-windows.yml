@@ -11,6 +11,10 @@ on:
         description: 'FFmpeg 8.x version for v0.42.0 and later (empty: 8.1.4)'
         required: false
         default: ''
+      enable_ac4:
+        description: 'AC-4 decoder (makes the FFmpeg libraries GPLv3)'
+        type: boolean
+        default: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -61,7 +65,7 @@ jobs:
         uses: actions/cache@v4.2.3
         with:
           path: work/deps-ucrt64
-          key: libmpv-ucrt64-mpv-${{ inputs.mpv_tags }}-ffmpeg-${{ inputs.ffmpeg8_version || 'default' }}-${{ hashFiles('wiki/build-libmpv-mingw64.sh', 'wiki/patches/**') }}
+          key: libmpv-ucrt64-mpv-${{ inputs.mpv_tags }}-ffmpeg-${{ inputs.ffmpeg8_version || 'default' }}-ac4-${{ inputs.enable_ac4 }}-${{ hashFiles('wiki/build-libmpv-mingw64.sh', 'wiki/patches/**') }}
 
       - name: Build libmpv
         run: |
@@ -69,6 +73,7 @@ jobs:
           bash "wiki/$SCRIPT" $MPV_TAGS
         env:
           FFMPEG8_VERSION: ${{ inputs.ffmpeg8_version }}
+          ENABLE_AC4: ${{ inputs.enable_ac4 && '1' || '0' }}
 
       - name: Show patch rejects and build logs on failure
         if: failure()
@@ -122,7 +127,7 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: libmpv-windows-ucrt64
+          name: libmpv-windows-ucrt64${{ inputs.enable_ac4 && '-ac4-gplv3' || '' }}
           path: |
             out/libmpv-sdk-*.tar.gz
             out/libmpv-runtime-*.tar.gz
